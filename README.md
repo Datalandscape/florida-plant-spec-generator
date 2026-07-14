@@ -5,14 +5,6 @@
 - `index.html` — website interface and specification logic
 - `plants.xlsx` — editable plant database
 
-## Publish with GitHub Pages
-
-1. Create a public GitHub repository.
-2. Upload `index.html` and `plants.xlsx` to the repository root.
-3. Open **Settings → Pages**.
-4. Select **Deploy from a branch**.
-5. Choose the `main` branch and `/root`.
-6. Save and open the GitHub Pages address.
 
 ## Update plant data
 
