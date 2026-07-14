@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Florida G&S 2022 Spec Generator</title>
+    <!-- 引入 Vue.js 和 Tailwind CSS -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Read the external Excel data file directly in the browser -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; }
+        .spec-output { white-space: pre-wrap; font-family: 'Consolas', 'Monaco', monospace; line-height: 1.6; }
+        /* 自定义滚动条 */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #a8a8a8; }
+    </style>
+</head>
+<body class="p-4 md:p-6">
+
+<div id="app" class="max-w-3xl mx-auto bg-white rounded-xl shadow-lg overflow-hidden">
+    <!-- Header -->
+    <div class="bg-[#2A4D34] text-white px-6 py-4">
+        <h2 class="text-xl font-bold">Florida G&S 2022 Spec Generator (Florida No. 1)</h2>
+        <p class="text-sm opacity-80 mt-1">Strict Matrix Lookup - Cleaned Database</p>
+    </div>
+
+    <div class="p-6 space-y-6">
+        
+
+        <!-- External Excel loading status -->
+        <div v-if="dataLoading" class="p-4 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg text-sm">
+            Loading plant data from <strong>{{ dataFileName }}</strong>…
+        </div>
+        <div v-else-if="dataError" class="p-4 bg-red-50 border border-red-200 text-red-800 rounded-lg text-sm">
+            <div class="font-bold mb-1">Plant data could not be loaded.</div>
+            <div>{{ dataError }}</div>
+        </div>
+        <div v-else class="flex items-center justify-between gap-3 p-3 bg-green-50 border border-green-200 text-green-800 rounded-lg text-sm">
+            <span><strong>{{ plantList.length }}</strong> plants loaded from {{ dataFileName }}.</span>
+            <button @click="loadPlantDatabase"
+                    class="px-3 py-1.5 bg-white border border-green-700 rounded font-semibold hover:bg-green-700 hover:text-white transition-colors">
+                Reload Excel
+            </button>
+        </div>
+
+        <!-- 1. 查找与过滤区 (Search & Filter) -->
+        <div class="bg-gray-50 p-4 border border-gray-200 rounded-lg space-y-4">
+            
+            <!-- Category Tabs -->
+            <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-2">1. Filter by Category</label>
+                <div class="flex space-x-2 overflow-x-auto pb-1">
+                    <button v-for="cat in categories" :key="cat"
+                            @click="selectedCategory = cat"
+                            :class="selectedCategory === cat ? 'bg-[#2A4D34] text-white shadow-md' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'"
+                            class="px-4 py-2 rounded-full text-sm font-semibold capitalize whitespace-nowrap transition-colors duration-200">
+                        {{ cat }}
+                    </button>
+                </div>
+            </div>
+
+            <!-- Fuzzy Search -->
+            <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-2">2. Search Plant</label>
+                <div class="relative">
+                    <input type="text" v-model="searchQuery" 
+                           placeholder="Type Code &quot;QV&quot; or Name" 
+                           class="w-full p-3 pl-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] focus:border-[#2A4D34] outline-none transition-shadow text-gray-800">
+                    <div v-if="searchQuery" @click="searchQuery = ''" class="absolute right-3 top-3 text-gray-400 hover:text-gray-600 cursor-pointer">
+                        ✕
+                    </div>
+                </div>
+            </div>
+
+            <!-- Select Plant & Info Panel -->
+            <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-2">3. Select Specific Plant</label>
+                
+                <div v-if="filteredPlantList.length > 0">
+                    <!-- 修复点：用 plant.scientific 替代 plant.code 作为 v-model 绑定值 -->
+                    <select v-model="selectedPlantId" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] focus:border-[#2A4D34] outline-none bg-white">
+                        <option v-for="plant in filteredPlantList" :key="plant.scientific" :value="plant.scientific">
+                            {{ plant.scientific }} ({{ plant.common }})
+                        </option>
+                    </select>
+
+                    <!-- Attribute Panel -->
+                    <div v-if="currentPlant" class="mt-3 flex flex-wrap gap-2 text-xs md:text-sm">
+                        <span class="bg-blue-100 text-blue-800 px-3 py-1.5 rounded-md border border-blue-200 shadow-sm flex items-center">
+                            Category: <span class="font-bold ml-1 capitalize">{{ currentPlant.category }}</span>
+                        </span>
+                        <span v-if="currentPlant.matrix" class="bg-green-100 text-green-800 px-3 py-1.5 rounded-md border border-green-200 shadow-sm flex items-center">
+                            Matrix/Type: <span class="font-bold ml-1">{{ currentPlant.matrix }}</span>
+                        </span>
+                        <span class="bg-purple-100 text-purple-800 px-3 py-1.5 rounded-md border border-purple-200 shadow-sm flex items-center">
+                            Code: <span class="font-bold ml-1 tracking-wider">{{ currentPlant.code }}</span>
+                        </span>
+                    </div>
+                </div>
+                <div v-else class="p-4 bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg text-sm">
+                    No plants found matching your criteria. Please adjust your search or category.
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. 动态参数设置区 (Dynamic Inputs based on Category) -->
+        <div v-if="currentPlant" class="p-5 border-2 border-gray-200 rounded-lg shadow-sm">
+            <h3 class="text-md font-bold text-gray-800 mb-4 border-b pb-2">Configuration Specification</h3>
+            
+            <!-- ====== TREE LOGIC ====== -->
+            <div v-if="currentPlant.category === 'tree'" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-semibold text-gray-700 mb-2">Growth Type</label>
+                    <div class="flex gap-6">
+                        <label class="inline-flex items-center cursor-pointer">
+                            <input type="radio" v-model="treeInputs.growthType" value="FG" class="w-4 h-4 text-[#2A4D34] focus:ring-[#2A4D34]">
+                            <span class="ml-2 text-gray-800">Field Grown (FG)</span>
+                        </label>
+                        <label class="inline-flex items-center cursor-pointer">
+                            <input type="radio" v-model="treeInputs.growthType" value="Container" class="w-4 h-4 text-[#2A4D34] focus:ring-[#2A4D34]">
+                            <span class="ml-2 text-gray-800">Container</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div v-if="treeInputs.growthType === 'FG'">
+                    <label class="block text-sm font-semibold text-gray-700 mb-2">Trunk Caliper (IN)</label>
+                    <select v-model="treeInputs.caliper" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                        <option v-for="cal in availableTreeCalipers" :key="cal" :value="cal">{{ cal }} IN CAL</option>
+                    </select>
+                </div>
+                
+                <div v-if="treeInputs.growthType === 'Container'">
+                    <label class="block text-sm font-semibold text-gray-700 mb-2">Container Size (GAL)</label>
+                    <select v-model="treeInputs.container" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                        <option v-for="gal in availableTreeContainers" :key="gal" :value="gal">{{ gal }} GAL</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- ====== SHRUB & GROUNDCOVER LOGIC ====== -->
+            <div v-else-if="currentPlant.category === 'shrub' || currentPlant.category === 'groundcover'" class="space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Container Size</label>
+                        <select v-model="shrubInputs.container" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                            <option v-for="c in availableShrubContainers" :key="c" :value="c">{{ c }}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Target Height (IN)</label>
+                        <input type="number" v-model="shrubInputs.height" min="1" placeholder="e.g. 24" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                    </div>
+                </div>
+            </div>
+
+            <!-- ====== PALM LOGIC ====== -->
+            <div v-else-if="currentPlant.category === 'palm'" class="space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Growth Type</label>
+                        <select v-model="palmInputs.growthType" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                            <option value="FG">Field Grown (FG)</option>
+                            <option value="Container">Container</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Overall Height (FT)</label>
+                        <input type="number" v-model="palmInputs.height" min="1" placeholder="e.g. 10" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#2A4D34] outline-none">
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 3. 输出复制面板 (Output Board) -->
+        <div class="relative bg-[#f8fafc] border-l-4 border-[#2A4D34] p-5 rounded-r-lg min-h-[100px] flex items-center justify-between shadow-sm">
+            <div class="flex-1 pr-10">
+                <div v-if="!currentPlant" class="text-gray-400 italic">Please select a plant to generate specifications.</div>
+                <div v-else-if="hasError" class="text-red-600 font-bold">{{ errorMessage }}</div>
+                <div v-else class="text-gray-900 font-bold text-[1.05rem] spec-output">{{ generatedSpec }}</div>
+            </div>
+            
+            <button v-if="currentPlant && !hasError && generatedSpec" 
+                    @click="copyToClipboard" 
+                    class="absolute top-4 right-4 px-4 py-2 bg-white border border-[#2A4D34] text-[#2A4D34] font-semibold rounded shadow-sm hover:bg-[#2A4D34] hover:text-white transition-colors duration-200 flex items-center gap-1"
+                    :class="{ 'bg-[#2A4D34] text-white': isCopied }">
+                <!-- SVG Copy Icon -->
+                <svg v-if="!isCopied" xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+                <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                </svg>
+                {{ isCopied ? 'Copied!' : 'Copy' }}
+            </button>
+        </div>
+    </div>
+</div>
+
+<script>
+const { createApp } = Vue;
+
+// 1. External Excel data source
+// Keep plants.xlsx in the same GitHub folder as index.html.
+// Replacing plants.xlsx updates the website data on the next page refresh.
+const PLANT_DATA_FILE = 'plants.xlsx';
+
+// 2. 完整且精确的 Tree Matrix 数据 (完美包含了 100 GAL 在 Type 3 中映射 4, 4.5, 5 IN 的所有数据)
+const TREE_MATRIX = {
+    'TYPE 1': [
+        { cal: 1.0, gal: 15, ht: 4, spr: 2 },
+        { cal: 1.25, gal: 25, ht: 5, spr: 2.5 },
+        { cal: 1.5, gal: 25, ht: 6, spr: 3 },
+        { cal: 2.0, gal: 45, ht: 8, spr: 4 },
+        { cal: 2.5, gal: 65, ht: 10, spr: 5 },
+        { cal: 3.0, gal: 95, ht: 12, spr: 6 },
+        { cal: 3.5, gal: 100, ht: 14, spr: 7 },
+        { cal: 4.0, gal: 200, ht: 16, spr: 8 },
+        { cal: 4.5, gal: 200, ht: 18, spr: 9 },
+        { cal: 5.0, gal: 200, ht: 20, spr: 10 }
+    ],
+    'TYPE 2': [
+        { cal: 1.0, gal: 15, ht: 5, spr: 1.5 },
+        { cal: 1.25, gal: 25, ht: 6, spr: 2 },
+        { cal: 1.5, gal: 25, ht: 7, spr: 2.5 },
+        { cal: 2.0, gal: 45, ht: 9, spr: 3 },
+        { cal: 2.5, gal: 65, ht: 11, spr: 3.5 },
+        { cal: 3.0, gal: 95, ht: 13, spr: 4 },
+        { cal: 3.5, gal: 100, ht: 15, spr: 4.5 },
+        { cal: 4.0, gal: 200, ht: 17, spr: 5 },
+        { cal: 4.5, gal: 200, ht: 19, spr: 5.5 },
+        { cal: 5.0, gal: 200, ht: 21, spr: 6 }
+    ],
+    'TYPE 3': [
+        { cal: 1.0, gal: 15, ht: 3, spr: 2 },
+        { cal: 1.25, gal: 25, ht: 3.5, spr: 2.5 },
+        { cal: 1.5, gal: 25, ht: 4, spr: 3 },
+        { cal: 2.0, gal: 45, ht: 5, spr: 4 },
+        { cal: 2.5, gal: 65, ht: 6, spr: 4.5 },
+        { cal: 3.0, gal: 95, ht: 7, spr: 5 },
+        { cal: 3.5, gal: 95, ht: 8, spr: 5.5 },
+        // 关键逻辑：100 GAL 映射为三个不同的 Caliper 行
+        { cal: 4.0, gal: 100, ht: 9, spr: 5 },
+        { cal: 4.5, gal: 100, ht: 10, spr: 6 },
+        { cal: 5.0, gal: 100, ht: 12, spr: 7 },
+        { cal: 5.5, gal: 200, ht: 14, spr: 8 }
+    ]
+};
+
+// 3. 严格的 Shrub 查表数据（完全移除 Multiplier 逻辑，必须精确匹配 Container Size）
+const SHRUB_SPREAD_DATA = {
+    'Type BS': { '1 GAL': 8, '2 GAL': 11, '3 GAL': 14, '7 GAL': 20, '15 GAL': 24, '25 GAL': 30 },
+    'Type SBS': { '1 GAL': 6, '2 GAL': 9, '3 GAL': 12, '7 GAL': 18, '15 GAL': 22, '25 GAL': 26 },
+    'Type S': { '1 GAL': 4, '2 GAL': 6, '3 GAL': 8, '7 GAL': 12, '15 GAL': 18, '25 GAL': 22 },
+    'Type G': { '1 GAL': 4, '2 GAL': 6, '3 GAL': 8, '7 GAL': 12, '15 GAL': 18, '25 GAL': 22 },
+    'Type US': { '1 GAL': 3, '2 GAL': 4, '3 GAL': 6, '7 GAL': 10, '15 GAL': 14, '25 GAL': 18 },
+    'Type U': { '1 GAL': 2, '2 GAL': 3, '3 GAL': 4, '7 GAL': 6, '15 GAL': 8, '25 GAL': 12 },
+    'Type C': { '1 GAL': 2, '2 GAL': 3, '3 GAL': 4, '7 GAL': 6, '15 GAL': 8, '25 GAL': 12 }
+};
+
+createApp({
+    data() {
+        return {
+            plantList: [],
+            dataLoading: true,
+            dataError: '',
+            dataFileName: PLANT_DATA_FILE,
+            categories: ['All', 'tree', 'palm', 'shrub', 'groundcover'],
+            selectedCategory: 'All',
+            searchQuery: '',
+            selectedPlantId: null, // 修复点：改用唯一的 selectedPlantId
+            isCopied: false,
+            
+            // 表单状态
+            treeInputs: { growthType: 'FG', caliper: 2.0, container: 45 },
+            shrubInputs: { container: '3 GAL', height: 24 },
+            palmInputs: { growthType: 'FG', height: 10 }
+        }
+    },
+    computed: {
+        filteredPlantList() {
+            let list = this.plantList;
+            // 1. 类别过滤
+            if (this.selectedCategory !== 'All') {
+                list = list.filter(p => p.category === this.selectedCategory);
+            }
+            // 2. 模糊搜索
+            if (this.searchQuery.trim()) {
+                const q = this.searchQuery.toLowerCase().trim();
+                list = list.filter(p => 
+                    p.code.toLowerCase().includes(q) || 
+                    p.scientific.toLowerCase().includes(q) || 
+                    p.common.toLowerCase().includes(q)
+                );
+            }
+            return list;
+        },
+        currentPlant() {
+            if (!this.selectedPlantId) return null;
+            // 修复点：利用唯一的学名（scientific）精确查找，防止 Code 冲突
+            return this.plantList.find(p => p.scientific === this.selectedPlantId) || null;
+        },
+        // 获取当前 Tree Matrix 中所有不重复的 Caliper
+        availableTreeCalipers() {
+            if (!this.currentPlant || this.currentPlant.category !== 'tree') return [];
+            const matrix = TREE_MATRIX[this.currentPlant.matrix] || [];
+            return [...new Set(matrix.map(row => row.cal))].sort((a,b)=>a-b);
+        },
+        // 获取当前 Tree Matrix 中所有不重复的 Container
+        availableTreeContainers() {
+            if (!this.currentPlant || this.currentPlant.category !== 'tree') return [];
+            const matrix = TREE_MATRIX[this.currentPlant.matrix] || [];
+            return [...new Set(matrix.map(row => row.gal))].sort((a,b)=>a-b);
+        },
+        // 动态读取当前 Shrub 拥有的 Container 列表
+        availableShrubContainers() {
+            if (!this.currentPlant || (this.currentPlant.category !== 'shrub' && this.currentPlant.category !== 'groundcover')) return [];
+            const fallbackMatrix = this.currentPlant.matrix || 'Type BS';
+            const matrixData = SHRUB_SPREAD_DATA[fallbackMatrix] || SHRUB_SPREAD_DATA['Type BS'];
+            return Object.keys(matrixData);
+        },
+        
+        // 核心计算引擎 (严禁使用 Multiplier 乘数)
+        specOutput() {
+            const plant = this.currentPlant;
+            if (!plant) return { error: "" };
+            
+            if (plant.category === 'tree') {
+                const matrix = TREE_MATRIX[plant.matrix] || [];
+                if (matrix.length === 0) return { error: "Matrix data missing for this type." };
+
+                if (this.treeInputs.growthType === 'FG') {
+                    const row = matrix.find(r => r.cal == this.treeInputs.caliper);
+                    if (!row) return { error: "Caliper spec not found in matrix." };
+                    return { text: `FG, ${row.cal} IN CAL, ${row.ht} FT HT × ${row.spr} FT SPR` };
+                } else {
+                    const rows = matrix.filter(r => r.gal == this.treeInputs.container);
+                    if (rows.length === 0) return { error: "Container spec not found in matrix." };
+                    // 精确实现：如果 1 个 Gallon 对应多个 Caliper，按行全部输出
+                    const lines = rows.map(r => `${r.gal} GAL, ${r.cal} IN CAL, ${r.ht} FT HT × ${r.spr} FT SPR`);
+                    return { text: lines.join('\n') };
+                }
+            } 
+            else if (plant.category === 'shrub' || plant.category === 'groundcover') {
+                const height = parseFloat(this.shrubInputs.height);
+                if (!height || height <= 0) return { error: "Please enter a valid height in inches." };
+                
+                // 100% 查表逻辑，无公式计算
+                const fallbackMatrix = plant.matrix || 'Type BS';
+                const matrixData = SHRUB_SPREAD_DATA[fallbackMatrix] || SHRUB_SPREAD_DATA['Type BS'];
+
+                const spread = matrixData[this.shrubInputs.container];
+                if (!spread) {
+                    return { error: `No exact Florida #1 spread rule found for ${this.shrubInputs.container} in ${fallbackMatrix}.` };
+                }
+                
+                return { text: `(${this.shrubInputs.container}, ${height} IN HT × ${spread} IN SPR.)` };
+            }
+            else if (plant.category === 'palm') {
+                const height = parseFloat(this.palmInputs.height);
+                if (!height || height <= 0) return { error: "Please enter a valid height in feet." };
+                return { text: `${this.palmInputs.growthType}, ${height} FT OA, MIN 5 LEAVES, 6 at any OA ROOT BALL` };
+            }
+
+            return { error: "Unknown configuration." };
+        },
+
+        generatedSpec() { return this.specOutput.text || ''; },
+        hasError() { return !!this.specOutput.error; },
+        errorMessage() { return this.specOutput.error || ''; }
+    },
+    watch: {
+        // 列表发生变化时，如果当前选中的不在列表中，则重置选中项
+        filteredPlantList(newList) {
+            if (newList.length > 0) {
+                if (!newList.find(p => p.scientific === this.selectedPlantId)) {
+                    this.selectedPlantId = newList[0].scientific;
+                }
+            } else {
+                this.selectedPlantId = null;
+            }
+        },
+        // 切换植物类别时，重置动态参数到合法默认值
+        selectedPlantId(newId) {
+            const plant = this.currentPlant;
+            if (plant) {
+                if (plant.category === 'tree') {
+                    if(!this.availableTreeCalipers.includes(this.treeInputs.caliper)) this.treeInputs.caliper = this.availableTreeCalipers[0];
+                    if(!this.availableTreeContainers.includes(this.treeInputs.container)) this.treeInputs.container = this.availableTreeContainers[0];
+                } else if (plant.category === 'shrub' || plant.category === 'groundcover') {
+                    if(!this.availableShrubContainers.includes(this.shrubInputs.container)) this.shrubInputs.container = this.availableShrubContainers[0];
+                }
+            }
+            this.isCopied = false;
+        }
+    },
+    async mounted() {
+        await this.loadPlantDatabase();
+    },
+    methods: {
+
+        async loadPlantDatabase() {
+            this.dataLoading = true;
+            this.dataError = '';
+            this.selectedPlantId = null;
+
+            try {
+                // Cache-busting query ensures a newly committed Excel file is fetched.
+                const response = await fetch(`${PLANT_DATA_FILE}?v=${Date.now()}`, {
+                    cache: 'no-store'
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+
+                const arrayBuffer = await response.arrayBuffer();
+                const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+
+                if (!workbook.SheetNames.length) {
+                    throw new Error('The Excel workbook contains no worksheets.');
+                }
+
+                const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                const rawRows = XLSX.utils.sheet_to_json(firstSheet, {
+                    defval: '',
+                    raw: false
+                });
+
+                const normalizeKey = key =>
+                    String(key).trim().toLowerCase().replace(/\s+/g, '_');
+
+                const normalizedRows = rawRows.map(row => {
+                    const normalized = {};
+                    Object.entries(row).forEach(([key, value]) => {
+                        normalized[normalizeKey(key)] = value;
+                    });
+
+                    return {
+                        code: String(normalized.code ?? '').trim(),
+                        scientific: String(
+                            normalized.scientific ??
+                            normalized.scientific_name ??
+                            normalized.botanical_name ??
+                            ''
+                        ).trim(),
+                        common: String(
+                            normalized.common ??
+                            normalized.common_name ??
+                            ''
+                        ).trim(),
+                        category: String(normalized.category ?? '').trim().toLowerCase(),
+                        matrix: String(
+                            normalized.matrix ??
+                            normalized.type ??
+                            normalized.matrix_type ??
+                            ''
+                        ).trim()
+                    };
+                }).filter(plant => plant.scientific);
+
+                if (!normalizedRows.length) {
+                    throw new Error(
+                        'No usable rows were found. Required columns include scientific, code, common, category, and matrix.'
+                    );
+                }
+
+                const allowedCategories = new Set(['tree', 'palm', 'shrub', 'groundcover']);
+                const invalidRows = normalizedRows.filter(
+                    plant => !allowedCategories.has(plant.category)
+                );
+
+                if (invalidRows.length) {
+                    throw new Error(
+                        `${invalidRows.length} row(s) have an invalid category. Use tree, palm, shrub, or groundcover.`
+                    );
+                }
+
+                this.plantList = normalizedRows;
+                this.selectedPlantId = this.filteredPlantList[0]?.scientific || null;
+            } catch (error) {
+                console.error(error);
+                this.plantList = [];
+                this.dataError =
+                    `${error.message} Make sure plants.xlsx is in the same folder as index.html and the site is opened through GitHub Pages or a web server.`;
+            } finally {
+                this.dataLoading = false;
+            }
+        },
+
+        copyToClipboard() {
+            if (!this.generatedSpec) return;
+
+            // 使用 document.execCommand('copy') 绕过 iframe 的 Clipboard API 限制
+            const textArea = document.createElement("textarea");
+            textArea.value = this.generatedSpec;
+            
+            textArea.style.position = "fixed";
+            textArea.style.left = "-999999px";
+            textArea.style.top = "-999999px";
+            document.body.appendChild(textArea);
+            
+            textArea.focus();
+            textArea.select();
+
+            try {
+                const successful = document.execCommand('copy');
+                if (successful) {
+                    this.isCopied = true;
+                    setTimeout(() => { this.isCopied = false; }, 2000);
+                } else {
+                    console.error("Fallback: Copying text command was unsuccessful");
+                }
+            } catch (err) {
+                console.error('Fallback: Oops, unable to copy', err);
+            } finally {
+                document.body.removeChild(textArea);
+            }
+        }
+    }
+}).mount('#app');
+</script>
+</body>
+</html>
